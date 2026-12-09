@@ -7,7 +7,7 @@
   "images": [
     {
       "name": "registry.int.downops.win/downops/wallettracker/backend",
-      "newTag": "dev-2.2.1-f589d70f"
+      "newTag": "dev-2.2.1-4f5f28ab"
     }
   ]
 }
