@@ -1,11 +1,16 @@
 # WalletTracker Backend
 
-## Compatible Android release candidate: 2.2.1
+## 2.2.2 security maintenance
+
+The lockfile updates the development-only `filelock` dependency to `4.3.0`.
+There are no application, database schema, or Android compatibility changes.
+
+## Historical Android compatibility release: 2.2.1
 
 This patch release retains the reviewed 2.2.0 debt/person record validation and
-authenticated server-properties API needed by Android 3.2.0. Production 2.0.0 does
-not implement those record kinds. The release must pass its own tests and fresh
-Sonar gate before manual production publication and Argo sync.
+authenticated server-properties API needed by Android 3.2.0. The earlier 2.0.0 release did
+not implement those record kinds. Production releases require tests and a fresh
+Sonar gate before manual publication and Argo sync.
 Owner-created protected `vX.Y.Z-ci-check.N` tags may validate the exact candidate
 before integration; their pipelines run real security but cannot publish images
 or change production. Final release tags still require the strict `vX.Y.Z` form.
