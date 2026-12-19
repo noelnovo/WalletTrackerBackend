@@ -18,3 +18,4 @@ terraform/*.private.log
 terraform/*.private
 vault-env.properties
 devops/artifacts/
+/rust/target/

@@ -1,3 +1,10 @@
+FROM rust:alpine AS api
+RUN apk add --no-cache musl-dev gcc make
+WORKDIR /src
+COPY --from=wallet-src Cargo.toml Cargo.lock ./
+COPY --from=wallet-src src/ src/
+RUN cargo test --locked --all-targets -j 2 && cargo build --locked --release -j 2
+
 FROM python:3.12-alpine AS builder
 RUN apk add --no-cache mariadb-dev gcc musl-dev linux-headers
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
@@ -22,7 +29,9 @@ COPY models/ ./models/
 COPY repositories/ ./repositories/
 COPY utils/ ./utils/
 COPY validators/ ./validators/
+COPY --from=api /src/target/release/wallet-api /app/wallet-api
+COPY --from=api /src/Cargo.lock /app/Cargo.lock
 USER 10001:10001
 EXPOSE 5000
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 APP_BUILD_REVISION=${BUILD_REVISION} WALLET_TRACKER_REQUIRE_MANAGED_KEYS=true WALLET_TRACKER_STDOUT_LOG=true
-CMD ["/app/.venv/bin/uwsgi", "--http", "0.0.0.0:5000", "--wsgi-file", "main.py", "--callable", "app", "--master", "--processes", "2", "--threads", "2", "--die-on-term", "--need-app", "--vacuum"]
+CMD ["/app/wallet-api"]

@@ -13,7 +13,7 @@ import re
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-NORMAL_SHA256 = 'f099c60388270a91fb75d53e0b6c4906a286e900470ccec6c40f72a52ef36073'
+NORMAL_SHA256 = '718b10c60eacd2da79d4aeee3423f96869a172788122fad6eea436284f9f12e3'
 
 
 def evaluate(expression, env):
