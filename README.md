@@ -21,7 +21,7 @@ and exact-analysis verification of all configured new/overall DT conditions.
 Android's scanner/signing role contracts belong to project31; the old combined
 branch-scanner/production-keystore grant must not be bootstrapped from this repo.
 
-The Python API behind [WalletTracker](https://github.com/noelnovo/WalletTracker),
+The Rust/Axum API behind [WalletTracker](https://github.com/noelnovo/WalletTracker),
 with database migrations and a complete container-based delivery workflow.
 
 This project connects development, automated testing, software supply-chain analysis,
@@ -83,7 +83,7 @@ flowchart TB
 
 | Area | Technology | Role in the workflow |
 |---|---|---|
-| Development | Python, Flask, pytest, Alembic | Implement the API, test its behavior and version database schema changes. The Android client is maintained separately. |
+| Development | Rust, Axum, Python, pytest, Alembic | Implement the API, test its behavior and version database schema changes. The Android client is maintained separately. |
 | Source availability | GitLab + GitHub dual remotes | GitLab is the authoritative backend source and CI platform; GitHub holds a synchronized code backup. This preserves a second copy, not automatic CI or deployment failover. Backend GitHub Actions are disabled to avoid duplicate pipelines. |
 | Continuous integration | GitLab CI / Runner | Run operational contracts, application tests, coverage and real migration checks against disposable databases before an image can be published. Merge requests use credential-free checks; trusted protected refs run the privileged security and publication steps. |
 | Image validation | Docker / DinD, OCI artifacts | Build and smoke-test the container, then bind it to its source revision, version and SHA-256 receipt. Publication reuses the tested artifact instead of rebuilding it. Docker is the CI build tool; Kubernetes runs the image through containerd. |
@@ -126,7 +126,8 @@ Shared services have their own lifecycle—this repository does not install the 
 
 | Path | Contents |
 |---|---|
-| `app/`, `tests/` | Flask API, runtime image, Alembic migrations and application regression tests |
+| `rust/` | Axum HTTP service and contract unit tests (stable Rust, SQLx/MySQL with rustls) |
+| `app/`, `tests/` | Runtime image, Flask reference implementation, Alembic tooling and Python regression tests |
 | `.gitlab/ci.yml` | Backend pipeline; the root `.gitlab-ci.yml` includes it |
 | `devops/ci/`, `devops/tests/` | Image validation, security integration, publication and operational regression tests |
 | `k8s/`, `argocd/`, `bootstrap/` | Environment manifests, VSO declarations, Argo Applications and operator-owned bootstrap resources |
@@ -135,11 +136,33 @@ Shared services have their own lifecycle—this repository does not install the 
 | `devops/records/` | Historical migration/audit evidence, not the active deployment runbook |
 | `bruno/` | API request collections |
 
+## API image
+
+Build from the repository root with BuildKit: `docker build --build-context wallet-src=./rust -t wallettracker-ci app`.
+The builder runs the locked Rust tests before compiling the release binary. CI exercises
+this binary against a disposable migrated MariaDB, verifies PyJWT interoperability,
+and requires Cargo components in the image SBOM (the lockfile also includes optional
+and test dependencies). The final
+non-root image serves port 5000 using `/app/wallet-api`. It retains `/app/.venv/bin/python`
+for the existing checkpointed migration job and, only when `ENABLE_REGISTER=true`,
+`provision.py` for a new account's tenant grants and real Alembic upgrades. No schema
+changes or key generation run on API startup. Keep the same VSO environment and mounted
+matching RSA pair. An invalid or missing identity prevents startup.
+
+The deployed v2-only contract is permanent in this binary: v1 health and readiness
+remain, other v1 calls return 410. `/api/v2` supports login, register, rotating refresh,
+logout, properties and GET/POST sync. The main database owns sessions, grants, rate
+limits and properties. Each sync uses the authenticated user's tenant credentials,
+integer minor units, a tenant-local clock and retry receipts. Never enable registration
+as a migration workaround. Provisioning failure can leave an account requiring review;
+do not drop databases or replay grants automatically.
+
 ## Local checks
 
-Use Python 3.12+ and `uv`, with virtual environments inside the repository.
+Use stable Rust, Python 3.12+ and `uv`, with virtual environments inside the repository.
 
 ```sh
+cargo test --locked --manifest-path rust/Cargo.toml --all-targets
 cd app
 uv sync --frozen
 uv lock --check
