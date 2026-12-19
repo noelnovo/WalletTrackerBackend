@@ -16,12 +16,42 @@ default:
 variables:
   GIT_DEPTH: "0"
 
+# GitLab separates protected and unprotected caches; never cache credentials,
+# executables used for delivery, or an entire Cargo home/target tree.
+.rust-cache:
+  cache:
+    key: "rust-v1-$CI_PROJECT_ID-$CI_JOB_NAME-$CI_COMMIT_REF_PROTECTED"
+    paths: [.ci-rust-cache/]
+    policy: pull-push
+    when: on_success
+  after_script:
+    - if test -x /tmp/sccache; then /tmp/sccache --stop-server || true; fi
+
 delivery-tests:
+  extends: .rust-cache
   stage: test
   image: rust:alpine
   before_script:
     - apk add --no-cache musl-dev gcc make binutils
   script:
+    - |
+      export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_BUILD_JOBS=2
+      export SCCACHE_DIR="$CI_PROJECT_DIR/.ci-rust-cache" SCCACHE_CACHE_SIZE=192M
+      pkg=sccache-v0.22.0-x86_64-unknown-linux-musl
+      url="https://github.com/mozilla/sccache/releases/download/v0.22.0/$pkg.tar.gz"
+      fetch_cache_tool() {
+        if command -v curl >/dev/null; then
+          curl -fsSL --proto '=https' --proto-redir '=https' --max-time 60 --retry 2 "$url" -o /tmp/sccache.tgz
+        else
+          wget -q -T 60 -O /tmp/sccache.tgz "$url"
+        fi
+      }
+      if fetch_cache_tool && printf '%s  %s\n' 4b3f16ecc0fb2062961848ec79443fe1a925be80b9d1f9a6985a4fbd839e357c /tmp/sccache.tgz | sha256sum -c - &&
+         tar -xzf /tmp/sccache.tgz -C /tmp --strip-components=1 "$pkg/sccache" && /tmp/sccache --start-server; then
+        export RUSTC_WRAPPER=/tmp/sccache
+      else
+        echo 'Compiler cache unavailable; building with rustc directly.'
+      fi
     - cargo test --manifest-path rust/Cargo.toml --locked -j 2 --bin wallet-ops
     - cargo build --manifest-path rust/Cargo.toml --locked -j 2 --bin wallet-ops
     - cp rust/target/debug/wallet-ops ./wallet-ops && strip ./wallet-ops
@@ -32,12 +62,32 @@ delivery-tests:
     expire_in: 1 day
 
 application-tests:
+  extends: .rust-cache
   stage: test
   image: rust:bookworm
   before_script:
     - rustup component add llvm-tools-preview
-    - cargo install cargo-llvm-cov --version 0.6.21 --locked -j 2
   script:
+    - |
+      export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_BUILD_JOBS=2
+      export SCCACHE_DIR="$CI_PROJECT_DIR/.ci-rust-cache" SCCACHE_CACHE_SIZE=192M
+      pkg=sccache-v0.22.0-x86_64-unknown-linux-musl
+      url="https://github.com/mozilla/sccache/releases/download/v0.22.0/$pkg.tar.gz"
+      fetch_cache_tool() {
+        if command -v curl >/dev/null; then
+          curl -fsSL --proto '=https' --proto-redir '=https' --max-time 60 --retry 2 "$url" -o /tmp/sccache.tgz
+        else
+          wget -q -T 60 -O /tmp/sccache.tgz "$url"
+        fi
+      }
+      if fetch_cache_tool && printf '%s  %s\n' 4b3f16ecc0fb2062961848ec79443fe1a925be80b9d1f9a6985a4fbd839e357c /tmp/sccache.tgz | sha256sum -c - &&
+         tar -xzf /tmp/sccache.tgz -C /tmp --strip-components=1 "$pkg/sccache" && /tmp/sccache --start-server; then
+        export RUSTC_WRAPPER=/tmp/sccache
+      else
+        echo 'Compiler cache unavailable; building with rustc directly.'
+      fi
+    - cargo install cargo-llvm-cov --version 0.6.21 --locked -j 2
+    - unset RUSTC_WRAPPER
     - cd rust && cargo llvm-cov --locked --all-targets -j 2 --lcov --output-path ../coverage.lcov
     - test -s ../coverage.lcov
   artifacts:

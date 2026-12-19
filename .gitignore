@@ -16,3 +16,4 @@ devops/artifacts/
 /rust/target/
 /wallet-ops
 /coverage.lcov
+.ci-rust-cache/
