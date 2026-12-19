@@ -5,6 +5,10 @@ use uuid::Uuid;
 #[test]
 fn restricted_commands_refuse_missing_authority() {
     let dir = tempfile::tempdir().unwrap();
+    // Instrumented children default to writing default.profraw in cwd when
+    // env_clear removes LLVM_PROFILE_FILE. Route only compiler output to a
+    // different directory, keeping the no-side-effects assertion exact.
+    let profiles = tempfile::tempdir().unwrap();
     for args in [
         "plan --apply",
         "--apply",
@@ -21,6 +25,7 @@ fn restricted_commands_refuse_missing_authority() {
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_wallet-ops"))
             .env_clear()
+            .env("LLVM_PROFILE_FILE", profiles.path().join("%p-%m.profraw"))
             .current_dir(dir.path())
             .args(args.split_whitespace())
             .output()
