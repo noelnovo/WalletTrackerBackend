@@ -132,8 +132,8 @@ pub async fn pull(
     ))
 }
 
-// Existing receipts use Python json.dumps(sort_keys=True, separators=(',', ':'))
-// with ensure_ascii. Sort explicitly even if serde_json's preserve_order is enabled.
+// Existing receipts use compact JSON with sorted keys and ASCII escapes.
+// Sort explicitly even if serde_json's preserve_order is enabled.
 fn fingerprint(operation: &Value) -> String {
     let mut sorted = operation.clone();
     sorted.sort_all_objects();
@@ -324,7 +324,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn python_receipt_with_unicode_and_nested_keys() {
+    fn legacy_receipt_with_unicode_and_nested_keys() {
         let op = json!({"z":"é💰\u{7f}","a":[true,{"b":123}]});
         assert_eq!(
             fingerprint(&op),

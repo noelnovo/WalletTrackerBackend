@@ -1,5 +1,6 @@
 mod auth;
 mod finance;
+mod migration;
 mod sync;
 
 use axum::{
@@ -47,7 +48,7 @@ impl IntoResponse for Error {
     }
 }
 
-// Flask's silent JSON reader treats absent/malformed JSON as an empty object.
+// The legacy silent JSON reader treats absent/malformed JSON as an empty object.
 // Preserve each endpoint's own error status without swallowing size violations.
 struct Input(Value);
 
@@ -285,6 +286,17 @@ fn router(app: App) -> Router {
 #[tokio::main(worker_threads = 2)]
 async fn main() -> std::io::Result<()> {
     let app = config().map_err(|_| std::io::Error::other("Invalid managed runtime inputs"))?;
+    match env::args().skip(1).collect::<Vec<_>>().as_slice() {
+        [] => (),
+        [command] if command == "migrate" => {
+            return migration::run(&app).await.map_err(|_| {
+                std::io::Error::other(
+                    "Migration refused or failed; review checkpoints and database state",
+                )
+            });
+        }
+        _ => return Err(std::io::Error::other("Invalid command")),
+    }
     let listener = tokio::net::TcpListener::bind("0.0.0.0:5000").await?;
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     axum::serve(
