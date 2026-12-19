@@ -1,0 +1,13 @@
+{
+  ".gitlab/ci.yml": "9b5d4c47a211f5dd04944a19868a7734a59baea675eb8b796d7d822920970182",
+  ".gitlab-ci.yml": "89163b0ed2cf1497b0be07db2940baa5c1f0bb557c842a3c84a21e82f97d97a2",
+  ".gitlab/vault-layout-proof.yml": "053b478b6664c1256cbf880e76d121ac2c02264d1fbccd3028e73c26b6b2e1a5",
+  "k8s/dev/resources.json": "32775b74ea48de282927e40df136b975c33821d06ac8e4e68b771ef8061e9a26",
+  "k8s/credentials/resources.json": "83feeb8d95fc8562d1010f4d8f6815abffecb6eebc7bbb7f0769905d000420f5",
+  "argocd/credentials.yaml": "957416b55c1dbc77c959b50efcdbc572e1407e669ac57b0ef382db955fda95c5",
+  "argocd/dev.yaml": "376e96e1aaaab95defbe40eb8015bd12978647df41d4bc65130eb754d2650432",
+  "argocd/prod.yaml": "7dbd8b30d0817e1afe58212ce591acfba46e9c076dc97e8af090974c0d2a013f",
+  "bootstrap/namespaces.json": "44e01df97a2749c3e825e00a27799bb48049b9cff57a53fde53ff18c25ca0249",
+  "bootstrap/projects.json": "78c47eb92d2cd52ab5f13a22efa24e1c67c0e7b1afbb671df945f547541208e7",
+  "devops/config/vault-contract.json": "6d290dfa65fd1e9a84c09be83b67f5c46356a5e221d362216e2ffec17dccddb1"
+}

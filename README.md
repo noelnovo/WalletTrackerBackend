@@ -58,7 +58,7 @@ flowchart TB
     GitOps -->|"CI refresh webhook"| ArgoCD
 
     subgraph Runtime["Kubernetes / k3s - dev and production"]
-        Workloads["API / Alembic migrations"] --> MariaDB["MariaDB<br/>Persistent volumes"]
+        Workloads["API / Rust migrations"] --> MariaDB["MariaDB<br/>Persistent volumes"]
         VSO["Vault Secrets Operator"]
     end
     ArgoCD -->|"Dev auto / prod manual"| Workloads
@@ -83,7 +83,7 @@ flowchart TB
 
 | Area | Technology | Role in the workflow |
 |---|---|---|
-| Development | Rust, Axum, Python, pytest, Alembic | Implement the API, test its behavior and version database schema changes. The Android client is maintained separately. |
+| Development | Rust, Axum, Cargo, SQLx | Implement the API, test its behavior and version database schema changes. The Android client is maintained separately. |
 | Source availability | GitLab + GitHub dual remotes | GitLab is the authoritative backend source and CI platform; GitHub holds a synchronized code backup. This preserves a second copy, not automatic CI or deployment failover. Backend GitHub Actions are disabled to avoid duplicate pipelines. |
 | Continuous integration | GitLab CI / Runner | Run operational contracts, application tests, coverage and real migration checks against disposable databases before an image can be published. Merge requests use credential-free checks; trusted protected refs run the privileged security and publication steps. |
 | Image validation | Docker / DinD, OCI artifacts | Build and smoke-test the container, then bind it to its source revision, version and SHA-256 receipt. Publication reuses the tested artifact instead of rebuilding it. Docker is the CI build tool; Kubernetes runs the image through containerd. |
@@ -93,7 +93,7 @@ flowchart TB
 | Desired state | Git, Kustomize | Keep Kubernetes configuration and each environment's image reference under version control. After publication, CI writes the selected reference to Git and immediately refreshes ArgoCD through its webhook. |
 | Continuous delivery | ArgoCD | Apply the desired state from Git, run migration hooks and reconcile Kubernetes resources. Development syncs automatically; production requires an approved release and manual sync. CI does not deploy using a cluster-admin kubeconfig. |
 | Application runtime | Kubernetes / k3s, containerd | Run isolated development and production workloads with Services, non-root containers, read-only API filesystems, health probes and NetworkPolicies. CI verifies the exact dev revision, image and readiness after rollout. |
-| Database | MariaDB, Alembic, persistent volumes | Keep each environment's data separate and persistent across pod replacement. Version main and tenant schemas; a failed migration blocks rollout. Persistence alone is not a backup or high availability. |
+| Database | MariaDB, Rust migrations, persistent volumes | Keep each environment's data separate and persistent across pod replacement. Version main and tenant schemas; a failed migration blocks rollout. Persistence alone is not a backup or high availability. |
 | Secrets | HashiCorp Vault, Vault Secrets Operator (VSO) | Store scoped credentials centrally. CI uses short-lived GitLab OIDC access; VSO delivers filtered Kubernetes Secrets for applications, databases, registry pulls and repository access. Private keys and passwords stay out of Git and images. |
 | Internal HTTPS | Nginx Proxy Manager | Manage TLS certificates and reverse-proxy internal service names, including the development API. Internal routing is separate from the public production tunnel. |
 | Internet exposure | Cloudflare, Cloudflare Tunnel | Terminate public HTTPS and route requests through an outbound encrypted connector to the production Kubernetes Service, without opening a new inbound WAN port. Databases and development are not publicly exposed. |
@@ -127,11 +127,11 @@ Shared services have their own lifecycle—this repository does not install the 
 | Path | Contents |
 |---|---|
 | `rust/` | Axum HTTP service and contract unit tests (stable Rust, SQLx/MySQL with rustls) |
-| `app/`, `tests/` | Runtime image, Flask reference implementation, Alembic tooling and Python regression tests |
+| `app/` | Non-root runtime image definition for the API and migration hook |
 | `.gitlab/ci.yml` | Backend pipeline; the root `.gitlab-ci.yml` includes it |
-| `devops/ci/`, `devops/tests/` | Image validation, security integration, publication and operational regression tests |
+| `rust/src/bin/ops/`, `devops/tests/` | Rust CI and operator commands, plus an archived GitLab-native compiler check |
 | `k8s/`, `argocd/`, `bootstrap/` | Environment manifests, VSO declarations, Argo Applications and operator-owned bootstrap resources |
-| `devops/database/`, `devops/kubernetes/`, `devops/vault/` | Migration safeguards, manifest generation and scoped credential contracts |
+| `rust/src/migration/`, `devops/database/sql/` | Forward-only schema graph, checkpoints and separately authorized operator SQL |
 | `devops/config/`, `VERSION` | Current environment policy and delivery version |
 | `devops/records/` | Historical migration/audit evidence, not the active deployment runbook |
 | `bruno/` | API request collections |
@@ -139,15 +139,22 @@ Shared services have their own lifecycle—this repository does not install the 
 ## API image
 
 Build from the repository root with BuildKit: `docker build --build-context wallet-src=./rust -t wallettracker-ci app`.
-The builder runs the locked Rust tests before compiling the release binary. CI exercises
-this binary against a disposable migrated MariaDB, verifies PyJWT interoperability,
-and requires Cargo components in the image SBOM (the lockfile also includes optional
-and test dependencies). The final
-non-root image serves port 5000 using `/app/wallet-api`. It retains `/app/.venv/bin/python`
-for the existing checkpointed migration job and, only when `ENABLE_REGISTER=true`,
-`provision.py` for a new account's tenant grants and real Alembic upgrades. No schema
-changes or key generation run on API startup. Keep the same VSO environment and mounted
-matching RSA pair. An invalid or missing identity prevents startup.
+The builder runs the locked Rust tests before compiling the release binary. The final
+Alpine image serves port 5000 using `/app/wallet-api` as UID 10001. It contains
+no delivery tools. The same binary with `migrate` runs the Argo Sync hook before
+the Deployment. API startup never migrates, provisions or generates keys. Keep the
+existing VSO environment and mounted matching RSA pair; missing inputs fail closed.
+
+The Rust migrator reads the existing `alembic_version` table. The main graph is
+`f19f76872f76 → d2a100000001 → d2c100000001`; the tenant graph is
+`c34bd55b3ea7 → d2b100000001`. Unversioned nonempty databases, unknown or multiple
+heads and partial DDL stop migration. Never stamp or reset a schema to recover.
+MariaDB DDL implicitly commits; review incomplete steps before another attempt.
+The existing upgrade/restore checkpoints remain mandatory where configured. The
+schema-only approval is bound to the exact image, database and namespace; no new
+approval is generated. The two reviewed v2 main heads plus the exact tenant head
+require no repeat approval. Legacy expenses are copied using decimal half-up cents,
+ordered revisions and stable UUIDv5 IDs without deleting legacy data.
 
 The deployed v2-only contract is permanent in this binary: v1 health and readiness
 remain, other v1 calls return 410. `/api/v2` supports login, register, rotating refresh,
@@ -159,20 +166,26 @@ do not drop databases or replay grants automatically.
 
 ## Local checks
 
-Use stable Rust, Python 3.12+ and `uv`, with virtual environments inside the repository.
+Run from the repository root with stable Rust:
 
 ```sh
 cargo test --locked --manifest-path rust/Cargo.toml --all-targets
-cd app
-uv sync --frozen
-uv lock --check
-cd ..
-
-ENABLE_REGISTER=true PYTHONPATH="$PWD/app" app/.venv/bin/pytest tests -q
-python3 -m unittest discover -s devops/tests -p 'test_*.py'
-python3 -m devops.kubernetes.render_manifests --check
+cargo run --locked --manifest-path rust/Cargo.toml --bin wallet-ops -- check
+cargo run --locked --manifest-path rust/Cargo.toml --bin wallet-ops -- plan
 ```
 
-The registration override applies only to the test process. Running the API itself
-requires an authorized, automatically injected development identity; do not copy
-production secrets or point synthetic migration/image tests at live databases.
+`check` verifies the reviewed inputs, gated CI includes, scoped Vault policy data,
+GitOps isolation and the derived production manifest. The dev resource list is the
+base; `render` only rewrites `k8s/prod/resources.json`. Review changes to pinned
+inputs and their SHA-256 digests together. Neither command changes image tags.
+`plan` is read-only; the legacy writer is not supported. The operator-only
+`database-proof` command emits digests/counts to a protected pipe; `database-compare`
+reads that receipt on stdin and fails if preservation checks differ. These are not
+part of CI or an authorization to read a database.
+
+CI uses separate test jobs, Rust coverage and disposable MariaDB 11.4.12 image
+checks. `wallet-ops smoke` requires disposable DinD; the fixture uses only synthetic
+credentials, keys and rows. Keep the complete image SBOM, exact-analysis gate,
+protected job identities and manual production publication. The new migration hook
+requires a matching new image; do not sync it against the previous API binary.
+Never point synthetic tests at live databases or copy production credentials.

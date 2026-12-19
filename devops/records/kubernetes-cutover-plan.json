@@ -24,7 +24,7 @@
   "new_vault_mount": "wallettracker",
   "new_vault_paths": ["dev/database", "dev/signing", "dev/rsa", "delivery/harbor-ci", "delivery/harbor-pull", "delivery/gitops-read", "delivery/github-mirror", "delivery/argocd-dev", "delivery/argocd-prod"],
   "required_operator_actions": [
-    "Provision the scoped Vault contract. Owner-authorized temporary recovery may be used only by the protected orchestration, with mandatory revocation and exact gate restoration; bootstrap_vault.py itself never acquires administrative access.",
+    "Provision the scoped Vault contract. Owner-authorized temporary recovery may be used only by the protected orchestration, with mandatory revocation and exact gate restoration; the historical bootstrap helper itself never acquires administrative access.",
     "Create a dedicated Harbor project wallettracker and separate project push/pull robots; store them once at wallettracker/delivery/harbor-ci and delivery/harbor-pull. Preserve the old downops-project CI robot until Jenkins retirement; do not broaden it to the new project.",
     "Create a read-only deploy key for the existing GitLab repository; store its private key at wallettracker/delivery/gitops-read. Preserve strict existing Argo SSH host trust.",
     "Provide a repository-scoped GitHub mirror deploy key at wallettracker/delivery/github-mirror and independently verified GitHub SSH known-hosts data. Do not copy the estate-admin GitHub management token into CI.",
@@ -36,7 +36,7 @@
     "For activation, update delivery/environment-state.json only through the reviewed release (production_restore_verified and production_api_enabled), regenerate declarations and preserve that reviewed state in subsequent promotions. CI never changes this file. Backup enablement is also an explicit reviewed flag.",
     "Enable the initially suspended backup CronJob only after cutover and verify a restorable dump and protected off-host export. Preserve the existing recovery archives until that evidence exists.",
     "Before production, approve the release and API write-freeze window; capture fresh full SQL/users/grants plus key-byte and row/count proofs. Keep production API replicas zero until restore and migrations pass.",
-    "Update only api.downops.win tunnel origin/DNS and any required internal dev route after readiness. Keep the old tunnel forwarding to the new primary during DNS drain; never resume the old Flask writer against a stale database.",
+    "Update only api.downops.win tunnel origin/DNS and any required internal dev route after readiness. Keep the old tunnel forwarding to the new primary during DNS drain; never resume the retired API writer against a stale database.",
     "Verify new GitLab CI, immutable image, Argo revision/readiness, VSO filtering, mobile-compatible signing/key identity, protected API and data/account equality before Jenkins retirement.",
     "Archive Jenkins state, Terraform state and native recovery payloads protected/off-Git; disable/drain its jobs and remove only verified Jenkins-specific routes, tunnel, SSO client, SSH keys and Vault identities/grants. Do not remove shared Proxmox/Cloudflare/Harbor credentials.",
     "Explicitly confirm the exact old guest/data deletion list (100,101,102 if all exclusively retired) after successful cutover; do not execute terraform destroy or restore an old snapshot after new writes. Retain required recovery archives."
