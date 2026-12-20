@@ -42,38 +42,61 @@ fn cents(price: &str) -> Result<i64> {
         .ok_or(UNAVAILABLE)
 }
 
+type LegacyRow = (i64, String, Option<String>, Option<String>, Option<i64>);
+
+async fn legacy_page(conn: &mut MySqlConnection, kind: &str, last: i64) -> Result<Vec<LegacyRow>> {
+    // MariaDB's text representation of FLOAT is the legacy migration input.
+    let rows = if kind == "category" {
+        sqlx::query_as::<_, (i64, String)>(
+            "SELECT CAST(id AS SIGNED),name FROM ExpenseCategory WHERE id>? ORDER BY id LIMIT 500",
+        )
+        .bind(last)
+        .fetch_all(&mut *conn)
+        .await?
+        .into_iter()
+        .map(|(id, name)| (id, name, None, None, None))
+        .collect()
+    } else {
+        sqlx::query_as("SELECT CAST(id AS SIGNED),IF(description IS NULL OR OCTET_LENGTH(description)=0,'Expense',description),CAST(price AS CHAR),LEFT(CAST(expenseDate AS CHAR),10),CAST(category AS SIGNED) FROM Expense WHERE id>? ORDER BY id LIMIT 500")
+            .bind(last).fetch_all(&mut *conn).await?
+    };
+    Ok(rows)
+}
+
+async fn legacy_payload(
+    conn: &mut MySqlConnection,
+    name: String,
+    price: Option<String>,
+    date: Option<String>,
+    category: Option<i64>,
+) -> Result<Value> {
+    let payload = if let Some(price) = price {
+        let reference = legacy_id("category", category.ok_or(UNAVAILABLE)?);
+        require(
+            sqlx::query("SELECT id FROM SyncRecord WHERE id=? AND kind='category'")
+                .bind(&reference)
+                .fetch_optional(&mut *conn)
+                .await?
+                .is_some(),
+        )?;
+        json!({"amount_minor":cents(&price)?,"currency":"EUR","description":name,"date":date,"category_id":reference})
+    } else {
+        json!({"name":name})
+    };
+    Ok(payload)
+}
+
 async fn copy_legacy(conn: &mut MySqlConnection) -> Result<()> {
     let mut revision = 0_i64;
     for kind in ["category", "expense"] {
         let mut last = i64::MIN;
         loop {
-            // MariaDB's text representation of FLOAT is the legacy migration input.
-            let rows: Vec<(i64, String, Option<String>, Option<String>, Option<i64>)> = if kind
-                == "category"
-            {
-                sqlx::query_as::<_,(i64,String)>("SELECT CAST(id AS SIGNED),name FROM ExpenseCategory WHERE id>? ORDER BY id LIMIT 500")
-                    .bind(last).fetch_all(&mut *conn).await?.into_iter().map(|(id,name)|(id,name,None,None,None)).collect()
-            } else {
-                sqlx::query_as("SELECT CAST(id AS SIGNED),IF(description IS NULL OR OCTET_LENGTH(description)=0,'Expense',description),CAST(price AS CHAR),LEFT(CAST(expenseDate AS CHAR),10),CAST(category AS SIGNED) FROM Expense WHERE id>? ORDER BY id LIMIT 500")
-                    .bind(last).fetch_all(&mut *conn).await?
-            };
+            let rows = legacy_page(conn, kind, last).await?;
             if rows.is_empty() {
                 break;
             }
             for (id, name, price, date, category) in rows {
-                let payload = if let Some(price) = price {
-                    let reference = legacy_id("category", category.ok_or(UNAVAILABLE)?);
-                    require(
-                        sqlx::query("SELECT id FROM SyncRecord WHERE id=? AND kind='category'")
-                            .bind(&reference)
-                            .fetch_optional(&mut *conn)
-                            .await?
-                            .is_some(),
-                    )?;
-                    json!({"amount_minor":cents(&price)?,"currency":"EUR","description":name,"date":date,"category_id":reference})
-                } else {
-                    json!({"name":name})
-                };
+                let payload = legacy_payload(conn, name, price, date, category).await?;
                 revision += 1;
                 sqlx::query("INSERT INTO SyncRecord (id,kind,version,revision,deleted,payload) VALUES (?,?,1,?,0,?)")
                     .bind(legacy_id(kind,id)).bind(kind).bind(revision).bind(payload.to_string()).execute(&mut *conn).await?;
@@ -117,6 +140,24 @@ async fn current(conn: &mut MySqlConnection, tenant: bool) -> Result<usize> {
     position(tenant, tables.is_empty(), &versions)
 }
 
+async fn apply_schema(conn: &mut MySqlConnection, version: &str, sql: &str) -> Result<()> {
+    let mut script = sql.to_owned();
+    if version == "d2a100000001" {
+        let (ty,column):(String,String)=sqlx::query_as("SELECT DATA_TYPE,COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='User' AND COLUMN_NAME='id'").fetch_one(&mut *conn).await?;
+        require(matches!(ty.as_str(), "int" | "bigint"))?;
+        let suffix = if column.contains("unsigned") {
+            " UNSIGNED"
+        } else {
+            ""
+        };
+        script = script.replace("USER_ID_TYPE", &format!("{ty}{suffix}"));
+    }
+    for statement in script.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+        sqlx::query(statement).execute(&mut *conn).await?;
+    }
+    Ok(())
+}
+
 async fn upgrade(conn: &mut MySqlConnection, tenant: bool) -> Result<()> {
     let start = current(conn, tenant).await?;
     let chain = if tenant { TENANT } else { MAIN };
@@ -126,20 +167,7 @@ async fn upgrade(conn: &mut MySqlConnection, tenant: bool) -> Result<()> {
             .await?;
     }
     for (index, &(version, sql)) in chain.iter().enumerate().skip(start) {
-        let mut script = sql.to_owned();
-        if version == "d2a100000001" {
-            let (ty,column):(String,String)=sqlx::query_as("SELECT DATA_TYPE,COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='User' AND COLUMN_NAME='id'").fetch_one(&mut *conn).await?;
-            require(matches!(ty.as_str(), "int" | "bigint"))?;
-            let suffix = if column.contains("unsigned") {
-                " UNSIGNED"
-            } else {
-                ""
-            };
-            script = script.replace("USER_ID_TYPE", &format!("{ty}{suffix}"));
-        }
-        for statement in script.split(';').map(str::trim).filter(|s| !s.is_empty()) {
-            sqlx::query(statement).execute(&mut *conn).await?;
-        }
+        apply_schema(conn, version, sql).await?;
         let mut tx = conn.begin().await?;
         if version == "d2b100000001" {
             copy_legacy(&mut tx).await?;

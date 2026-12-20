@@ -3,6 +3,81 @@
 use super::*;
 const PLAN: &str = "devops/config/vault-contract.json";
 const PROD: &str = "k8s/prod/resources.json";
+fn production_config(item: &mut Value, approved: bool) -> Result<()> {
+    let data = &mut item["data"];
+    data.as_object_mut()
+        .ok_or(())?
+        .remove("WALLET_TRACKER_TRUSTED_PROXIES");
+    data["ENABLE_REGISTER"] = json!("false");
+    data["WALLET_TRACKER_REQUIRED_UPGRADE_CHECKPOINT"] = json!("wallettracker-api-v2");
+    data["POD_NAMESPACE"] = json!("wallettracker-prod");
+    if approved {
+        data["WALLET_TRACKER_SCHEMA_UPGRADE_APPROVAL_FILE"] =
+            json!("/migration/schema-upgrade-approval.json");
+    } else {
+        data["WALLET_TRACKER_REQUIRE_RESTORE_CHECKPOINT"] = json!("true");
+    }
+    Ok(())
+}
+
+fn production_workload(item: &mut Value, enabled: bool) {
+    let memory = if item["kind"] == "StatefulSet" {
+        "384Mi"
+    } else {
+        "256Mi"
+    };
+    item["spec"]["template"]["spec"]["containers"][0]["resources"]["limits"]["memory"] =
+        json!(memory);
+    if item["kind"] == "Deployment" {
+        item["spec"]["replicas"] = json!(u8::from(enabled));
+    }
+}
+
+fn validate_config(item: &Value, env: &str) -> Result<()> {
+    let c = &item["data"];
+    ensure(
+        c["WALLET_TRACKER_REQUIRE_MANAGED_KEYS"] == "true"
+            && c["WALLET_TRACKER_V2_ONLY"] == "true"
+            && c.get("WALLET_TRACKER_DEV_NETWORKS").is_none(),
+    )?;
+    if env == "prod" {
+        ensure(
+            c["ENABLE_REGISTER"] == "false"
+                && c["WALLET_TRACKER_REQUIRED_UPGRADE_CHECKPOINT"] == "wallettracker-api-v2",
+        )?;
+    } else {
+        ensure(c["WALLET_TRACKER_TRUSTED_PROXIES"] == "10.2.0.10/32")?;
+    }
+    Ok(())
+}
+
+fn validate_workload(item: &Value) -> Result<()> {
+    let pod = &item["spec"]["template"]["spec"];
+    let container = &pod["containers"][0];
+    ensure(
+        pod["automountServiceAccountToken"] == false
+            && pod["securityContext"]["seccompProfile"]["type"] == "RuntimeDefault",
+    )?;
+    if item["kind"] == "StatefulSet" {
+        ensure(
+            container["image"] == "mariadb:11.4.12"
+                && item["spec"]["persistentVolumeClaimRetentionPolicy"]["whenDeleted"] == "Retain",
+        )?;
+    } else {
+        ensure(
+            container["securityContext"]["readOnlyRootFilesystem"] == true
+                && container["securityContext"]["runAsNonRoot"] == true,
+        )?;
+    }
+    if item["kind"] == "Job" {
+        ensure(
+            container["command"] == json!(["/app/wallet-api", "migrate"])
+                && item["metadata"]["annotations"]["argocd.argoproj.io/hook"] == "Sync",
+        )?;
+    }
+    Ok(())
+}
+
 fn production(base: &Value, state: &Value) -> Result<Value> {
     ensure(
         state["kubernetes_backup_policy"] == "vault-only"
@@ -20,35 +95,14 @@ fn production(base: &Value, state: &Value) -> Result<Value> {
     for item in output["items"].as_array_mut().ok_or(())? {
         match (field(item, "kind")?, field(&item["metadata"], "name")?) {
             ("ConfigMap", "wallettracker-config") => {
-                let data = &mut item["data"];
-                data.as_object_mut()
-                    .ok_or(())?
-                    .remove("WALLET_TRACKER_TRUSTED_PROXIES");
-                data["ENABLE_REGISTER"] = json!("false");
-                data["WALLET_TRACKER_REQUIRED_UPGRADE_CHECKPOINT"] = json!("wallettracker-api-v2");
-                data["POD_NAMESPACE"] = json!("wallettracker-prod");
-                if approved {
-                    data["WALLET_TRACKER_SCHEMA_UPGRADE_APPROVAL_FILE"] =
-                        json!("/migration/schema-upgrade-approval.json");
-                } else {
-                    data["WALLET_TRACKER_REQUIRE_RESTORE_CHECKPOINT"] = json!("true");
-                }
+                production_config(item, approved)?;
             }
             ("ConfigMap", "wallettracker-migration") if approved => {
                 item["data"]["schema-upgrade-approval.json"] =
                     json!(state["production_schema_upgrade"].to_string())
             }
             ("Deployment" | "Job" | "StatefulSet", _) => {
-                let memory = if item["kind"] == "StatefulSet" {
-                    "384Mi"
-                } else {
-                    "256Mi"
-                };
-                item["spec"]["template"]["spec"]["containers"][0]["resources"]["limits"]["memory"] =
-                    json!(memory);
-                if item["kind"] == "Deployment" {
-                    item["spec"]["replicas"] = json!(u8::from(enabled));
-                }
+                production_workload(item, enabled);
             }
             ("Service", "wallettracker-api") => item["spec"]["ports"][0]["nodePort"] = json!(31411),
             _ => (),
@@ -76,47 +130,10 @@ fn resources(list: &Value, env: &str) -> Result<()> {
                 readers.push(field(spec, "path")?.to_owned());
             }
             "ConfigMap" if name == "wallettracker-config" => {
-                let c = &item["data"];
-                ensure(
-                    c["WALLET_TRACKER_REQUIRE_MANAGED_KEYS"] == "true"
-                        && c["WALLET_TRACKER_V2_ONLY"] == "true"
-                        && c.get("WALLET_TRACKER_DEV_NETWORKS").is_none(),
-                )?;
-                if env == "prod" {
-                    ensure(
-                        c["ENABLE_REGISTER"] == "false"
-                            && c["WALLET_TRACKER_REQUIRED_UPGRADE_CHECKPOINT"]
-                                == "wallettracker-api-v2",
-                    )?;
-                } else {
-                    ensure(c["WALLET_TRACKER_TRUSTED_PROXIES"] == "10.2.0.10/32")?;
-                }
+                validate_config(item, env)?;
             }
             "Deployment" | "Job" | "StatefulSet" => {
-                let pod = &item["spec"]["template"]["spec"];
-                let container = &pod["containers"][0];
-                ensure(
-                    pod["automountServiceAccountToken"] == false
-                        && pod["securityContext"]["seccompProfile"]["type"] == "RuntimeDefault",
-                )?;
-                if item["kind"] == "StatefulSet" {
-                    ensure(
-                        container["image"] == "mariadb:11.4.12"
-                            && item["spec"]["persistentVolumeClaimRetentionPolicy"]["whenDeleted"]
-                                == "Retain",
-                    )?;
-                } else {
-                    ensure(
-                        container["securityContext"]["readOnlyRootFilesystem"] == true
-                            && container["securityContext"]["runAsNonRoot"] == true,
-                    )?;
-                }
-                if item["kind"] == "Job" {
-                    ensure(
-                        container["command"] == json!(["/app/wallet-api", "migrate"])
-                            && item["metadata"]["annotations"]["argocd.argoproj.io/hook"] == "Sync",
-                    )?;
-                }
+                validate_workload(item)?;
             }
             _ => (),
         }

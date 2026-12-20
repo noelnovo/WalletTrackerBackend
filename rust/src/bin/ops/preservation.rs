@@ -24,6 +24,36 @@ async fn rows(conn: &mut MySqlConnection, sql: &str) -> Result<Vec<String>> {
         .await
         .map_err(|_| ())
 }
+async fn snapshot_schema(conn: &mut MySqlConnection, schema: &str, out: &mut Value) -> Result<()> {
+    let db = identifier(schema)?;
+    out["schemas"][schema] = json!({});
+    let tables=rows(&mut *conn,&format!("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA='{schema}' AND TABLE_TYPE='BASE TABLE' ORDER BY TABLE_NAME")).await?;
+    for table in tables {
+        let name = identifier(&table)?;
+        let cols=rows(&mut *conn,&format!("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='{schema}' AND TABLE_NAME='{table}' ORDER BY ORDINAL_POSITION")).await?;
+        let mut fields = vec![];
+        for col in cols {
+            fields.push(format!("'{col}',{}", identifier(&col)?));
+        }
+        let sql = format!(
+            "SELECT CAST(JSON_OBJECT({}) AS CHAR) FROM {db}.{name}",
+            fields.join(",")
+        );
+        let mut digests = vec![];
+        for row in rows(&mut *conn, &sql).await? {
+            digests.push(digest(&row));
+        }
+        out["schemas"][schema][&table] = aggregate(digests);
+        if schema == "wallet_tracker" && table == "User" {
+            let selected = rows(&mut *conn, &format!("{sql} WHERE username='noel'")).await?;
+            ensure(selected.len() == 1)?;
+            let id = parse(&selected[0])?["id"].as_i64().ok_or(())?;
+            out["noel"] = json!({"id":id,"username":"noel","complete_original_record_digest":digest(&selected[0])});
+        }
+    }
+    Ok(())
+}
+
 async fn snapshot() -> Result<Value> {
     ensure(var("DATABASE_NAME")? == "wallet_tracker")?;
     let options = MySqlConnectOptions::new()
@@ -43,32 +73,7 @@ async fn snapshot() -> Result<Value> {
         if schema != "wallet_tracker" && !schema.starts_with("wallet_tracker_u") {
             continue;
         }
-        let db = identifier(&schema)?;
-        out["schemas"][&schema] = json!({});
-        let tables=rows(&mut conn,&format!("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA='{schema}' AND TABLE_TYPE='BASE TABLE' ORDER BY TABLE_NAME")).await?;
-        for table in tables {
-            let name = identifier(&table)?;
-            let cols=rows(&mut conn,&format!("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='{schema}' AND TABLE_NAME='{table}' ORDER BY ORDINAL_POSITION")).await?;
-            let mut fields = vec![];
-            for col in cols {
-                fields.push(format!("'{col}',{}", identifier(&col)?));
-            }
-            let sql = format!(
-                "SELECT CAST(JSON_OBJECT({}) AS CHAR) FROM {db}.{name}",
-                fields.join(",")
-            );
-            let mut digests = vec![];
-            for row in rows(&mut conn, &sql).await? {
-                digests.push(digest(&row));
-            }
-            out["schemas"][&schema][&table] = aggregate(digests);
-            if schema == "wallet_tracker" && table == "User" {
-                let selected = rows(&mut conn, &format!("{sql} WHERE username='noel'")).await?;
-                ensure(selected.len() == 1)?;
-                let id = parse(&selected[0])?["id"].as_i64().ok_or(())?;
-                out["noel"] = json!({"id":id,"username":"noel","complete_original_record_digest":digest(&selected[0])});
-            }
-        }
+        snapshot_schema(&mut conn, &schema, &mut out).await?;
     }
     for account in rows(&mut conn,"SELECT CAST(JSON_OBJECT('Host',Host,'User',User,'Priv',Priv) AS CHAR) FROM mysql.global_priv ORDER BY Host,User").await? {
         let row=parse(&account)?;
