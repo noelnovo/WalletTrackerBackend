@@ -15,40 +15,83 @@ default:
 
 variables:
   GIT_DEPTH: "0"
-  DATABASE_ROOT_PASSWORD: "ci-only-not-production"
-  DATABASE_NAME: "wallettracker_ci"
-  WALLET_TRACKER_SECRET: "ci-only-signing-value"
-  WALLET_TRACKER_DB_USER: "root"
-  WALLET_TRACKER_DB_HOST: "db"
-  ENABLE_REGISTER: "true"
-  WALLET_TRACKER_STDOUT_LOG: "true"
+
+# GitLab separates protected and unprotected caches; never cache credentials,
+# executables used for delivery, or an entire Cargo home/target tree.
+.rust-cache:
+  cache:
+    key: "rust-v1-$CI_PROJECT_ID-$CI_JOB_NAME-$CI_COMMIT_REF_PROTECTED"
+    paths: [.ci-rust-cache/]
+    policy: pull-push
+    when: on_success
+  after_script:
+    - if test -x /tmp/sccache; then /tmp/sccache --stop-server || true; fi
 
 delivery-tests:
+  extends: .rust-cache
   stage: test
-  image: python:3.13-alpine
+  image: rust:alpine
+  before_script:
+    - apk add --no-cache musl-dev gcc make binutils
   script:
-    - python3 -m devops.kubernetes.render_manifests --check
-    - python3 -m unittest discover -s devops/tests -p 'test_*.py' -v
-    - python3 -m devops.vault.bootstrap_vault
+    - |
+      export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_BUILD_JOBS=2
+      export SCCACHE_DIR="$CI_PROJECT_DIR/.ci-rust-cache" SCCACHE_CACHE_SIZE=192M
+      pkg=sccache-v0.22.0-x86_64-unknown-linux-musl
+      url="https://github.com/mozilla/sccache/releases/download/v0.22.0/$pkg.tar.gz"
+      fetch_cache_tool() {
+        if command -v curl >/dev/null; then
+          curl -fsSL --proto '=https' --proto-redir '=https' --max-time 60 --retry 2 "$url" -o /tmp/sccache.tgz
+        else
+          wget -q -T 60 -O /tmp/sccache.tgz "$url"
+        fi
+      }
+      if fetch_cache_tool && printf '%s  %s\n' 4b3f16ecc0fb2062961848ec79443fe1a925be80b9d1f9a6985a4fbd839e357c /tmp/sccache.tgz | sha256sum -c - &&
+         tar -xzf /tmp/sccache.tgz -C /tmp --strip-components=1 "$pkg/sccache" && /tmp/sccache --start-server; then
+        export RUSTC_WRAPPER=/tmp/sccache
+      else
+        echo 'Compiler cache unavailable; building with rustc directly.'
+      fi
+    - cargo test --manifest-path rust/Cargo.toml --locked -j 2 --bin wallet-ops
+    - cargo build --manifest-path rust/Cargo.toml --locked -j 2 --bin wallet-ops
+    - cp rust/target/debug/wallet-ops ./wallet-ops && strip ./wallet-ops
+    - ./wallet-ops check
+    - ./wallet-ops plan
+  artifacts:
+    paths: [wallet-ops]
+    expire_in: 1 day
 
 application-tests:
+  extends: .rust-cache
   stage: test
-  image: python:3.12-alpine
-  services:
-    - name: mariadb:11.4.12
-      alias: db
-  variables:
-    MARIADB_ROOT_PASSWORD: "ci-only-not-production"
+  image: rust:bookworm
   before_script:
-    - apk add --no-cache mariadb-dev gcc musl-dev linux-headers
-    - pip install --no-cache-dir uv
-    - cd app && uv sync --frozen && uv lock --check && cd ..
+    - rustup component add llvm-tools-preview
   script:
-    - PYTHONPATH="$CI_PROJECT_DIR/app" app/.venv/bin/python -m devops.database.real_migration_test
-    - PYTHONPATH="$CI_PROJECT_DIR/app" app/.venv/bin/pytest tests --cov=app --cov-report=xml:coverage.xml -q
-    - app/.venv/bin/python -c "import xml.etree.ElementTree as E; p='coverage.xml'; t=E.parse(p); [setattr(x,'text','app') for x in t.findall('./sources/source')]; t.write(p)"
+    - |
+      export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_BUILD_JOBS=2
+      export SCCACHE_DIR="$CI_PROJECT_DIR/.ci-rust-cache" SCCACHE_CACHE_SIZE=192M
+      pkg=sccache-v0.22.0-x86_64-unknown-linux-musl
+      url="https://github.com/mozilla/sccache/releases/download/v0.22.0/$pkg.tar.gz"
+      fetch_cache_tool() {
+        if command -v curl >/dev/null; then
+          curl -fsSL --proto '=https' --proto-redir '=https' --max-time 60 --retry 2 "$url" -o /tmp/sccache.tgz
+        else
+          wget -q -T 60 -O /tmp/sccache.tgz "$url"
+        fi
+      }
+      if fetch_cache_tool && printf '%s  %s\n' 4b3f16ecc0fb2062961848ec79443fe1a925be80b9d1f9a6985a4fbd839e357c /tmp/sccache.tgz | sha256sum -c - &&
+         tar -xzf /tmp/sccache.tgz -C /tmp --strip-components=1 "$pkg/sccache" && /tmp/sccache --start-server; then
+        export RUSTC_WRAPPER=/tmp/sccache
+      else
+        echo 'Compiler cache unavailable; building with rustc directly.'
+      fi
+    - cargo install cargo-llvm-cov --version 0.6.21 --locked -j 2
+    - unset RUSTC_WRAPPER
+    - cd rust && cargo llvm-cov --locked --all-targets -j 2 --lcov --output-path ../coverage.lcov
+    - test -s ../coverage.lcov
   artifacts:
-    paths: [coverage.xml]
+    paths: [coverage.lcov]
     expire_in: 1 day
 
 .docker:
@@ -61,7 +104,7 @@ application-tests:
     DOCKER_HOST: tcp://docker:2375
     DOCKER_TLS_CERTDIR: ""
   before_script:
-    - apk add --no-cache python3 jq git openssh-client
+    - apk add --no-cache jq git openssh-client openssl ca-certificates
 
 image-smoke:
   extends: .docker
@@ -69,9 +112,9 @@ image-smoke:
   needs: [application-tests, delivery-tests]
   resource_group: wallettracker-build
   script:
-    - docker build --build-arg BUILD_REVISION="$CI_COMMIT_SHA" --label "org.opencontainers.image.revision=$CI_COMMIT_SHA" --label "org.opencontainers.image.version=$(cat VERSION)" -t wallettracker-ci app
-    - python3 -m devops.ci.image_smoke
-    - if [ "$CI_PIPELINE_SOURCE" != merge_request_event ]; then python3 -m devops.ci.package_image; fi
+    - docker build --build-context wallet-src=./rust --build-arg BUILD_REVISION="$CI_COMMIT_SHA" --label "org.opencontainers.image.revision=$CI_COMMIT_SHA" --label "org.opencontainers.image.version=$(cat VERSION)" -t wallettracker-ci app
+    - ./wallet-ops smoke
+    - if [ "$CI_PIPELINE_SOURCE" != merge_request_event ]; then ./wallet-ops package; fi
   artifacts:
     paths: [devops/artifacts/]
     expire_in: 1 day
@@ -81,6 +124,8 @@ security-gates:
   stage: security
   resource_group: wallettracker-security
   needs:
+    - job: delivery-tests
+      artifacts: true
     - job: application-tests
       artifacts: true
     - job: image-smoke
@@ -93,11 +138,12 @@ security-gates:
       when: never
     - if: '$CI_COMMIT_REF_PROTECTED == "true" && ($CI_COMMIT_BRANCH == "dev" || $CI_COMMIT_BRANCH == "main" || $CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+(-ci-check\.[1-9][0-9]*)?$/)'
   script:
-    - python3 -m devops.ci.package_image --verify
+    - ./wallet-ops verify
     - docker load -i devops/artifacts/backend-image.tar
     - cp devops/artifacts/backend-image.tar wallettracker-ci.tar
-    - docker run --rm -v "$CI_PROJECT_DIR:/workspace:ro" anchore/syft@sha256:03215d0e98b661d0ecbc8575dbc14d65be1743b5de5df6410aecb7e80f95b060 docker-archive:/workspace/wallettracker-ci.tar -o cyclonedx-json > bom.json
-    - python3 -m devops.ci.security_scan
+    - docker run --rm -v "$CI_PROJECT_DIR:/workspace:ro" anchore/syft@sha256:03215d0e98b661d0ecbc8575dbc14d65be1743b5de5df6410aecb7e80f95b060 docker-archive:/workspace/wallettracker-ci.tar --select-catalogers +rust-cargo-lock-cataloger -o cyclonedx-json > bom.json
+    - jq -e 'any(.components[]; (.purl // "") | startswith("pkg:cargo/axum@"))' bom.json >/dev/null
+    - ./wallet-ops scan
 
 publish-dev:
   extends: .docker
@@ -105,6 +151,8 @@ publish-dev:
   interruptible: false
   resource_group: wallettracker-dev
   needs:
+    - job: delivery-tests
+      artifacts: true
     - job: security-gates
     - job: image-smoke
       artifacts: true
@@ -119,7 +167,7 @@ publish-dev:
     name: dev
     url: https://wallettracker-dev.int.downops.win
   script:
-    - python3 -m devops.ci.publish dev
+    - ./wallet-ops publish dev
 
 publish-prod:
   extends: .docker
@@ -127,6 +175,8 @@ publish-prod:
   interruptible: false
   resource_group: wallettracker-prod
   needs:
+    - job: delivery-tests
+      artifacts: true
     - job: security-gates
     - job: image-smoke
       artifacts: true
@@ -143,4 +193,4 @@ publish-prod:
     name: production
     url: https://api.downops.win
   script:
-    - python3 -m devops.ci.publish prod
+    - ./wallet-ops publish prod

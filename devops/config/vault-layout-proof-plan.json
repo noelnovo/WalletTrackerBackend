@@ -5,7 +5,7 @@
   "observed_main_revision_not_owned": "d25f87b91c5ea03bc1ac7cf8c8a2454a53b0a58f",
   "prior_reviewed_script_baseline": "2a493050ef0c8858001eecfa4ba488fd1f990023",
   "ci_config_path": ".gitlab-ci.yml",
-  "normal_ci_sha256": "f099c60388270a91fb75d53e0b6c4906a286e900470ccec6c40f72a52ef36073",
+  "normal_ci_sha256": "104857f2946ebe92a18a5804c159249adce173e5dd7260eb78ffe62158b972bf",
   "historical_normal_ci_sha256": "b238b07c277cefe7209d077b292d39676ee051a07786ae11762c425439676417",
   "normal_ci_digest_update": "Owner-approved compatible backend release: preserve ordinary/proof include isolation, pin full-scope Syft without BOM filtering, and allow MR validation of GitOps writeback tips before applying the ordinary-push recursion skip. Other staging/authorization fields describe the historical Vault-layout task, not current release authority.",
   "historical_handoff_reader_baselines": {"dev": "cefbd2fd75c8f2df54b649439f7c8bae740c7443", "main": "b60572e105d44fb23d03f658064647aa0a675ec5"},
@@ -25,7 +25,7 @@
     "normal_mode": "With VAULT_LAYOUT_PROOF_ONLY absent/empty, include ONLY exact current .gitlab/ci.yml unchanged, including all workflow/rules/defaults/variables/services/needs/artifacts and implicit MR behavior; no root overlay.",
     "proof_mode": "Only exact flag=true + source=api OR web + protected branch dev project1/namespace downops may include proof; all other nonempty flag values/scopes rejected without fallback. Identical strict predicate repeats at include/workflow/job. Exclude normal CI include ENTIRELY; no ordinary test/image/security/publish/GitOps jobs or services in proof mode.",
     "only_job_name": "vault-layout-auth-proof",
-    "job_definition": {"stage": "test", "image": "python:3.13-alpine", "before_script": [], "after_script": [], "services": [], "needs": [], "dependencies": [], "cache": [], "interruptible": false, "timeout": "2 minutes", "resource_group": "wallettracker-vault-layout-proof", "id_tokens": {"VAULT_ID_TOKEN": {"aud": "https://vault.int.downops.win"}}, "rules": [{"if": "$VAULT_LAYOUT_PROOF_ONLY == \"true\" && $CI_PROJECT_ID == \"1\" && $CI_PROJECT_NAMESPACE == \"downops\" && $CI_COMMIT_BRANCH == \"dev\" && $CI_COMMIT_REF_PROTECTED == \"true\" && ($CI_PIPELINE_SOURCE == \"api\" || $CI_PIPELINE_SOURCE == \"web\")", "when": "manual", "allow_failure": false}, {"when": "never"}], "script": ["python3 -m devops.ci.vault_layout_proof"]},
+    "job_definition": {"stage": "test", "image": "rust:alpine", "before_script": [], "after_script": [], "services": [], "needs": [], "dependencies": [], "cache": [], "interruptible": false, "timeout": "15 minutes", "resource_group": "wallettracker-vault-layout-proof", "id_tokens": {"VAULT_ID_TOKEN": {"aud": "https://vault.int.downops.win"}}, "rules": [{"if": "$VAULT_LAYOUT_PROOF_ONLY == \"true\" && $CI_PROJECT_ID == \"1\" && $CI_PROJECT_NAMESPACE == \"downops\" && $CI_COMMIT_BRANCH == \"dev\" && $CI_COMMIT_REF_PROTECTED == \"true\" && ($CI_PIPELINE_SOURCE == \"api\" || $CI_PIPELINE_SOURCE == \"web\")", "when": "manual", "allow_failure": false}, {"when": "never"}], "script": ["env -u VAULT_ID_TOKEN apk add --no-cache musl-dev gcc make ca-certificates", "env -u VAULT_ID_TOKEN cargo build --locked --manifest-path rust/Cargo.toml -j 2 --bin wallet-ops", "rust/target/debug/wallet-ops proof"]},
     "ordinary_jobs_excluded": ["delivery-tests", "application-tests", "image-smoke", "security-gates", "publish-dev", "publish-prod"],
     "main": "No MAIN CI change by this source writer. Current enabled MAIN is not replaced with any stale disabled workflow."
   },
@@ -48,8 +48,8 @@
   "parent_recommendations_not_worker_authority": {
     "preconditions": "Parent review/authority; exact unchanged live DEV baseline and matching backup; isolated index contains ONLY reviewed paths; normal include hash and committed-include lint valid. If heads moved, reconcile in a separately owned integration target instead of force/reset. No MAIN command here.",
     "cwd": "/home/dev/worktrees/vault-layout-review-20261108/wallet-backend-gitlab-dev-publish",
-    "checks": ["python3 -m unittest discover -s devops/tests -p 'test_*.py' -q", "python3 -m devops.kubernetes.render_manifests --check", "git diff --check", "git ls-remote gitlab refs/heads/dev refs/heads/main", "git ls-remote github refs/heads/dev refs/heads/main"],
-    "stage": "git add -- .gitlab-ci.yml .gitlab/vault-layout-proof.yml devops/ci/vault_layout_proof.py devops/config/vault-layout-proof-plan.json devops/tests/test_contract.py devops/tests/test_vault_layout_ci.py devops/tests/test_vault_layout_proof.py devops/tests/vault_layout_gitlab_lint.rb devops/vault/vault_contract.py",
+    "checks": ["cargo test --locked --manifest-path rust/Cargo.toml --all-targets", "./wallet-ops check", "git diff --check"],
+    "stage": "Review .gitlab-ci.yml, .gitlab/, rust/src/bin/ops/, devops/config/ and devops/tests/vault_layout_gitlab_lint.rb as one boundary",
     "commit": "git commit -m 'ci: isolate protected DEV Vault auth proof [skip ci]'",
     "push_gitlab": "git push -o ci.skip gitlab HEAD:dev",
     "push_backup": "git push github HEAD:dev",

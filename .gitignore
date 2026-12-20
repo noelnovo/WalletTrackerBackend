@@ -1,14 +1,9 @@
 .vscode/
-__pycache__/
-__pycache__
 .env
 .env/
-app/.pytest.env
-.venv/
 *.pem
 *.log
 testing/
-.pytest_cache
 dependency-check-report/
 terraform/.terraform/
 terraform/*.tfstate*
@@ -18,3 +13,7 @@ terraform/*.private.log
 terraform/*.private
 vault-env.properties
 devops/artifacts/
+/rust/target/
+/wallet-ops
+/coverage.lcov
+.ci-rust-cache/

@@ -1,13 +1,13 @@
 {
   "apiVersion": "kustomize.config.k8s.io/v1beta1",
-  "kind": "Kustomization",
-  "resources": [
-    "resources.json"
-  ],
   "images": [
     {
       "name": "registry.int.downops.win/downops/wallettracker/backend",
-      "newTag": "dev-2.2.1-f589d70f"
+      "newTag": "dev-2.2.1-baf5962d"
     }
+  ],
+  "kind": "Kustomization",
+  "resources": [
+    "resources.json"
   ]
 }
