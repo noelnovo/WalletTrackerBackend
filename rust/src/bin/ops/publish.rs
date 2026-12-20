@@ -147,6 +147,45 @@ fn deployed(d: &Value, expected: &str) -> bool {
         && d["metadata"]["generation"].is_u64()
         && d["status"]["observedGeneration"] == d["metadata"]["generation"]
 }
+fn rollout_ready(
+    client: &Client,
+    token: &str,
+    url: &str,
+    app: &str,
+    revision: &str,
+    tag: &str,
+) -> Result<bool> {
+    let res = client.get(url).bearer_auth(token).send().map_err(|_| ())?;
+    if matches!(res.status().as_u16(), 404 | 502 | 503) {
+        return Ok(false);
+    }
+    ensure(res.status().is_success())?;
+    let value: Value = res.json().map_err(|_| ())?;
+    let status = &value["status"];
+    if status["sync"]["revision"] != revision
+        || status["sync"]["status"] != "Synced"
+        || status["health"]["status"] != "Healthy"
+    {
+        return Ok(false);
+    }
+    let resource=response(client.get(format!("{url}/resource?namespace={app}&resourceName=wallettracker-api&version=v1&kind=Deployment&group=apps")).bearer_auth(token))?;
+    Ok(deployed(
+        &parse(field(&resource, "manifest")?)?,
+        &format!("{IMAGE}:{tag}"),
+    ))
+}
+
+fn api_ready(client: &Client, host: &str, sha: &str) -> bool {
+    let Ok(r) = client.get(format!("https://{host}/api/v1/ready")).send() else {
+        return false;
+    };
+    r.status().is_success()
+        && r.headers()
+            .get("x-wallettracker-revision")
+            .is_some_and(|v| v == sha)
+        && r.json::<Value>().is_ok_and(|v| v["success"] == true)
+}
+
 fn verify(
     client: &Client,
     token: &str,
@@ -166,36 +205,10 @@ fn verify(
         if attempt > 0 {
             sleep(Duration::from_secs(5));
         }
-        let res = client.get(&url).bearer_auth(token).send().map_err(|_| ())?;
-        if matches!(res.status().as_u16(), 404 | 502 | 503) {
-            continue;
-        }
-        ensure(res.status().is_success())?;
-        let value: Value = res.json().map_err(|_| ())?;
-        let status = &value["status"];
-        if status["sync"]["revision"] != revision
-            || status["sync"]["status"] != "Synced"
-            || status["health"]["status"] != "Healthy"
+        if rollout_ready(client, token, &url, &app, revision, tag)? && api_ready(client, host, sha)
         {
-            continue;
-        }
-        let resource=response(client.get(format!("{url}/resource?namespace={app}&resourceName=wallettracker-api&version=v1&kind=Deployment&group=apps")).bearer_auth(token))?;
-        if !deployed(
-            &parse(field(&resource, "manifest")?)?,
-            &format!("{IMAGE}:{tag}"),
-        ) {
-            continue;
-        }
-        if let Ok(r) = client.get(format!("https://{host}/api/v1/ready")).send() {
-            if r.status().is_success()
-                && r.headers()
-                    .get("x-wallettracker-revision")
-                    .is_some_and(|v| v == sha)
-                && r.json::<Value>().is_ok_and(|v| v["success"] == true)
-            {
-                println!("{target}: {revision} Synced/Healthy, tested image {tag} ready");
-                return Ok(());
-            }
+            println!("{target}: {revision} Synced/Healthy, tested image {tag} ready");
+            return Ok(());
         }
     }
     Err(())

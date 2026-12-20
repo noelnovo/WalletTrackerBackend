@@ -367,6 +367,133 @@ fn http_contract() -> Result<()> {
     ensure(limited)?;
     Ok(())
 }
+async fn seed_database(
+    conn: &mut MySqlConnection,
+    opts: &MySqlConnectOptions,
+) -> std::result::Result<(), sqlx::Error> {
+    sqlx::query("UPDATE AppProperty SET `value`=JSON_ARRAY('EUR','USD','GBP','CHF') WHERE `key`='currencies'").execute(&mut *conn).await?;
+    sqlx::query("CREATE DATABASE wallettracker_ci_u9999")
+        .execute(&mut *conn)
+        .await?;
+    let mut legacy =
+        MySqlConnection::connect_with(&opts.clone().database("wallettracker_ci_u9999")).await?;
+    for sql in include_str!("../../migration/c34bd55b3ea7.sql")
+        .split(';')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        sqlx::query(sql).execute(&mut legacy).await?;
+    }
+    for sql in [
+        "CREATE TABLE alembic_version(version_num VARCHAR(32) PRIMARY KEY)",
+        "INSERT INTO alembic_version VALUES ('c34bd55b3ea7')",
+        "INSERT INTO ExpenseCategory(name,sortOrder) VALUES ('A',1),('B',2)",
+        "INSERT INTO Season(year,month) VALUES (2024,1),(2024,2)",
+        "INSERT INTO Expense(price,expenseDate,category,description,seasonId) VALUES (1.005,'2024-01-05',1,'A',1)",
+        "INSERT INTO Importe(concept,importeDate,amount,balanceAfter,seasonId) VALUES ('a','2024-01-03',5,10,1),('b','2024-02-02',2,8,2)",
+    ] {
+        sqlx::query(sql).execute(&mut legacy).await?;
+    }
+    legacy.close().await?;
+    for sql in [
+        "CREATE DATABASE wallet_tracker",
+        "CREATE TABLE wallet_tracker.User(id INT PRIMARY KEY)",
+        "INSERT INTO mysql.global_priv (Host,User,Priv) SELECT '10.2.0.201',User,Priv FROM mysql.global_priv WHERE User='root' AND Host='%'",
+    ] {
+        sqlx::query(sql).execute(&mut *conn).await?;
+    }
+    let adopt = fs::read_to_string("/sql/adopt-pod-grant.sql")?;
+    let block = adopt
+        .split_once("DELIMITER //")
+        .and_then(|(_, s)| s.split_once("END//"))
+        .ok_or(sqlx::Error::RowNotFound)?
+        .0;
+    sqlx::raw_sql(&format!("{block}END"))
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("FLUSH PRIVILEGES").execute(&mut *conn).await?;
+    let count:i64=sqlx::query_scalar("SELECT COUNT(*) FROM mysql.global_priv WHERE User='root' AND Host='10.42.0.%' AND Priv=(SELECT Priv FROM mysql.global_priv WHERE User='root' AND Host='10.2.0.201')").fetch_one(&mut *conn).await?;
+    if count != 1 {
+        return Err(sqlx::Error::RowNotFound);
+    }
+    Ok(())
+}
+
+async fn verify_legacy(tenant: &mut MySqlConnection) -> std::result::Result<(), sqlx::Error> {
+    let mut tables = sqlx::query_scalar::<_, String>("SHOW TABLES")
+        .fetch_all(&mut *tenant)
+        .await?;
+    tables.sort();
+    if tables
+        != [
+            "Expense",
+            "ExpenseCategory",
+            "Importe",
+            "Season",
+            "SyncClock",
+            "SyncReceipt",
+            "SyncRecord",
+            "alembic_version",
+        ]
+    {
+        return Err(sqlx::Error::RowNotFound);
+    }
+    let amount:String=sqlx::query_scalar("SELECT CAST(JSON_UNQUOTE(JSON_EXTRACT(payload,'$.amount_minor')) AS CHAR) FROM SyncRecord WHERE kind='expense' AND revision=3").fetch_one(&mut *tenant).await?;
+    if amount != "101" {
+        return Err(sqlx::Error::RowNotFound);
+    }
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM Importe WHERE seasonId=1")
+        .fetch_one(&mut *tenant)
+        .await?;
+    if count != 1 {
+        return Err(sqlx::Error::RowNotFound);
+    }
+
+    Ok(())
+}
+
+async fn verify_after_migration(
+    conn: &mut MySqlConnection,
+    tenant: &mut MySqlConnection,
+) -> std::result::Result<(), sqlx::Error> {
+    for sql in [
+        "UPDATE ExpenseCategory SET name='Edited' WHERE id=1",
+        "UPDATE Expense SET description='Updated' WHERE category=1 AND seasonId=1",
+        "DELETE FROM Importe WHERE id=2",
+        "DELETE FROM Importe WHERE seasonId=1",
+        "DELETE FROM Expense WHERE id=1",
+        "DELETE FROM ExpenseCategory",
+        "DELETE FROM Season",
+    ] {
+        if sqlx::query(sql)
+            .execute(&mut *tenant)
+            .await?
+            .rows_affected()
+            == 0
+        {
+            return Err(sqlx::Error::RowNotFound);
+        }
+    }
+    let ids: Vec<i64> =
+        sqlx::query_scalar("SELECT CAST(id AS SIGNED) FROM `User` WHERE db_username IS NOT NULL")
+            .fetch_all(&mut *conn)
+            .await?;
+    if ids.len() != 2 {
+        return Err(sqlx::Error::RowNotFound);
+    }
+    for id in ids {
+        let head: String = sqlx::query_scalar(&format!(
+            "SELECT version_num FROM wallettracker_ci_u{id}.alembic_version"
+        ))
+        .fetch_one(&mut *conn)
+        .await?;
+        if head != "d2b100000001" {
+            return Err(sqlx::Error::RowNotFound);
+        }
+    }
+    Ok(())
+}
+
 async fn database(mode: &str) -> std::result::Result<(), sqlx::Error> {
     let password = env::var("DATABASE_ROOT_PASSWORD").map_err(|_| sqlx::Error::RowNotFound)?;
     let opts = MySqlConnectOptions::new()
@@ -399,114 +526,13 @@ async fn database(mode: &str) -> std::result::Result<(), sqlx::Error> {
         return Err(sqlx::Error::RowNotFound);
     }
     if mode == "seed" {
-        sqlx::query("UPDATE AppProperty SET `value`=JSON_ARRAY('EUR','USD','GBP','CHF') WHERE `key`='currencies'").execute(&mut conn).await?;
-        sqlx::query("CREATE DATABASE wallettracker_ci_u9999")
-            .execute(&mut conn)
-            .await?;
-        let mut legacy =
-            MySqlConnection::connect_with(&opts.clone().database("wallettracker_ci_u9999")).await?;
-        for sql in include_str!("../../migration/c34bd55b3ea7.sql")
-            .split(';')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            sqlx::query(sql).execute(&mut legacy).await?;
-        }
-        for sql in [
-            "CREATE TABLE alembic_version(version_num VARCHAR(32) PRIMARY KEY)",
-            "INSERT INTO alembic_version VALUES ('c34bd55b3ea7')",
-            "INSERT INTO ExpenseCategory(name,sortOrder) VALUES ('A',1),('B',2)",
-            "INSERT INTO Season(year,month) VALUES (2024,1),(2024,2)",
-            "INSERT INTO Expense(price,expenseDate,category,description,seasonId) VALUES (1.005,'2024-01-05',1,'A',1)",
-            "INSERT INTO Importe(concept,importeDate,amount,balanceAfter,seasonId) VALUES ('a','2024-01-03',5,10,1),('b','2024-02-02',2,8,2)",
-        ] {
-            sqlx::query(sql).execute(&mut legacy).await?;
-        }
-        legacy.close().await?;
-        for sql in [
-            "CREATE DATABASE wallet_tracker",
-            "CREATE TABLE wallet_tracker.User(id INT PRIMARY KEY)",
-            "INSERT INTO mysql.global_priv (Host,User,Priv) SELECT '10.2.0.201',User,Priv FROM mysql.global_priv WHERE User='root' AND Host='%'",
-        ] {
-            sqlx::query(sql).execute(&mut conn).await?;
-        }
-        let adopt = fs::read_to_string("/sql/adopt-pod-grant.sql")?;
-        let block = adopt
-            .split_once("DELIMITER //")
-            .and_then(|(_, s)| s.split_once("END//"))
-            .ok_or(sqlx::Error::RowNotFound)?
-            .0;
-        sqlx::raw_sql(&format!("{block}END"))
-            .execute(&mut conn)
-            .await?;
-        sqlx::query("FLUSH PRIVILEGES").execute(&mut conn).await?;
-        let count:i64=sqlx::query_scalar("SELECT COUNT(*) FROM mysql.global_priv WHERE User='root' AND Host='10.42.0.%' AND Priv=(SELECT Priv FROM mysql.global_priv WHERE User='root' AND Host='10.2.0.201')").fetch_one(&mut conn).await?;
-        if count != 1 {
-            return Err(sqlx::Error::RowNotFound);
-        }
+        seed_database(&mut conn, &opts).await?;
     } else {
         let mut tenant =
             MySqlConnection::connect_with(&opts.clone().database("wallettracker_ci_u9999")).await?;
-        let mut tables = sqlx::query_scalar::<_, String>("SHOW TABLES")
-            .fetch_all(&mut tenant)
-            .await?;
-        tables.sort();
-        if tables
-            != [
-                "Expense",
-                "ExpenseCategory",
-                "Importe",
-                "Season",
-                "SyncClock",
-                "SyncReceipt",
-                "SyncRecord",
-                "alembic_version",
-            ]
-        {
-            return Err(sqlx::Error::RowNotFound);
-        }
-        let amount:String=sqlx::query_scalar("SELECT CAST(JSON_UNQUOTE(JSON_EXTRACT(payload,'$.amount_minor')) AS CHAR) FROM SyncRecord WHERE kind='expense' AND revision=3").fetch_one(&mut tenant).await?;
-        if amount != "101" {
-            return Err(sqlx::Error::RowNotFound);
-        }
-        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM Importe WHERE seasonId=1")
-            .fetch_one(&mut tenant)
-            .await?;
-        if count != 1 {
-            return Err(sqlx::Error::RowNotFound);
-        }
+        verify_legacy(&mut tenant).await?;
         if mode == "after" {
-            for sql in [
-                "UPDATE ExpenseCategory SET name='Edited' WHERE id=1",
-                "UPDATE Expense SET description='Updated' WHERE category=1 AND seasonId=1",
-                "DELETE FROM Importe WHERE id=2",
-                "DELETE FROM Importe WHERE seasonId=1",
-                "DELETE FROM Expense WHERE id=1",
-                "DELETE FROM ExpenseCategory",
-                "DELETE FROM Season",
-            ] {
-                if sqlx::query(sql).execute(&mut tenant).await?.rows_affected() == 0 {
-                    return Err(sqlx::Error::RowNotFound);
-                }
-            }
-            let ids: Vec<i64> = sqlx::query_scalar(
-                "SELECT CAST(id AS SIGNED) FROM `User` WHERE db_username IS NOT NULL",
-            )
-            .fetch_all(&mut conn)
-            .await?;
-            if ids.len() != 2 {
-                return Err(sqlx::Error::RowNotFound);
-            }
-            for id in ids {
-                let head: String = sqlx::query_scalar(&format!(
-                    "SELECT version_num FROM wallettracker_ci_u{id}.alembic_version"
-                ))
-                .fetch_one(&mut conn)
-                .await?;
-                if head != "d2b100000001" {
-                    return Err(sqlx::Error::RowNotFound);
-                }
-            }
+            verify_after_migration(&mut conn, &mut tenant).await?;
         }
     }
     Ok(())
