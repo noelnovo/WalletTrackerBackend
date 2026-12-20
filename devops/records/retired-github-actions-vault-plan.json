@@ -42,6 +42,6 @@
     "downops/data/services/dependency-track/clients/instance-001"
   ],
   "activation": "Verify exact role/trust, security environment ref restrictions and hosted-runner endpoint access before reviewed source changes set security_ready=true. Preserve real DT/Sonar gates, no skip-as-pass or untrusted-PR secret access.",
-  "backend_delivery_not_yet_activated": "GitHub GitOps writeback, public Argo source/allowlists and scoped delivery identities remain a coordinated cutover; keep delivery_ready=false and preserve production manual-sync/recovery gates. Do not execute legacy GitLab publish.py from GitHub.",
+  "backend_delivery_not_yet_activated": "GitHub GitOps writeback, public Argo source/allowlists and scoped delivery identities remain a coordinated cutover; keep delivery_ready=false and preserve production manual-sync/recovery gates. Do not execute legacy GitLab publication helper from GitHub.",
   "backup": "GitLab CI disabled; existing server operator makes explicit fast-forward backups from public GitHub without exporting credentials. No force, ref deletion or --mirror. Native pull mirroring is unavailable on GitLab CE."
 }

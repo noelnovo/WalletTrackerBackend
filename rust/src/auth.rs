@@ -13,8 +13,8 @@ use ring::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{MySqlConnection, Row};
-use std::{num::NonZeroU32, process::Stdio, time::Duration};
-use tokio::{process::Command, sync::Semaphore};
+use std::{num::NonZeroU32, time::Duration};
+use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 const AUTH: Error = Error(StatusCode::UNAUTHORIZED, "Authentication required");
@@ -276,17 +276,15 @@ pub async fn register(
         }
     })?
     .last_insert_id();
-    // Reuse the same versioned Alembic chain as the migration job. Only the new ID crosses argv.
-    let mut child = Command::new("/app/.venv/bin/python");
-    child
-        .arg("/app/provision.py")
-        .arg(id.to_string())
-        .kill_on_drop(true)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    if !matches!(tokio::time::timeout(Duration::from_secs(60), child.status()).await, Ok(Ok(s)) if s.success())
-    {
+    let secret = URL_SAFE_NO_PAD.encode(random::<32>()?);
+    if !matches!(
+        tokio::time::timeout(
+            Duration::from_secs(60),
+            crate::migration::provision(&app, id, &secret)
+        )
+        .await,
+        Ok(Ok(()))
+    ) {
         return Err(Error(
             StatusCode::SERVICE_UNAVAILABLE,
             "Account provisioning failed; contact the administrator",
@@ -377,7 +375,7 @@ mod tests {
         let token = first.access(42, "synthetic").unwrap();
         assert_eq!(keys.verify(&token).unwrap().sub, "42");
         assert!(Identity::load(modern.as_bytes(), &[]).is_err());
-        let app = crate::router(Arc::new(crate::Config {
+        let config = Arc::new(crate::Config {
             db: MySqlPoolOptions::new().connect_lazy_with(MySqlConnectOptions::new()),
             host: String::new(),
             database: String::new(),
@@ -386,7 +384,28 @@ mod tests {
             proxies: vec![],
             revision: "test".parse().unwrap(),
             tenants: Semaphore::new(1),
-        }));
+        });
+        let denied = register(State(config.clone()), Input(json!({})))
+            .await
+            .unwrap_err();
+        assert_eq!(denied.0, StatusCode::FORBIDDEN);
+        let mut config = config;
+        Arc::get_mut(&mut config).unwrap().register = true;
+        for data in [
+            json!({}),
+            json!({"username":"abc"}),
+            json!({"username":" a ","password":Uuid::new_v4().to_string()}),
+            json!({"password":Uuid::new_v4().to_string()}),
+        ] {
+            assert_eq!(
+                register(State(config.clone()), Input(data))
+                    .await
+                    .unwrap_err()
+                    .0,
+                StatusCode::BAD_REQUEST
+            );
+        }
+        let app = crate::router(config);
         for (path, status) in [
             ("/api/v1/health", 200),
             ("/api/v1/login/", 410),

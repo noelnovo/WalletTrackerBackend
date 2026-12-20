@@ -228,4 +228,53 @@ mod tests {
             assert!(date(d).is_err());
         }
     }
+
+    #[test]
+    fn malformed_extras_rejected_without_normalizing_types() {
+        let mut p = json!({"amount_minor":1000,"currency":"EUR","date":"2026-11-05","description":"Dinner","participants":["A","B"],"paid_by":"A"});
+        let extra = |n: Value| json!([{"amount_minor":n,"participant":"A"}]);
+        for items in [
+            Value::Null,
+            json!({}),
+            json!(["invalid"]),
+            extra(json!(true)),
+            extra(json!(0)),
+            extra(json!(-1)),
+            extra(json!(1001)),
+            extra(json!(1.5)),
+            json!([{"amount_minor":700,"participant":"A"},{"amount_minor":301,"participant":"B"}]),
+            json!([{"amount_minor":100,"participant":"Unknown"}]),
+            json!([{"amount_minor":100,"participant":"A","description":123}]),
+            json!([{"amount_minor":100,"participant":"A","description":"X".repeat(81)}]),
+            Value::Array(vec![json!({"amount_minor":1,"participant":"A"}); 101]),
+        ] {
+            p["extras"] = items;
+            assert!(payload("bill", &p, &[json!("EUR")]).is_err());
+        }
+    }
+    #[test]
+    fn malformed_debts_people_and_kinds_rejected() {
+        let c = [json!("EUR")];
+        let base = json!({"person_id":Uuid::new_v4().to_string(),"person":"Alex","amount_minor":1500,"currency":"EUR","date":"2026-11-05","paid":true});
+        for (key, v) in [
+            ("person_id", json!("not-a-uuid")),
+            ("person_id", Value::Null),
+            ("person", json!("")),
+            ("person", json!("X".repeat(81))),
+            ("amount_minor", json!(0)),
+            ("amount_minor", json!(true)),
+            ("currency", json!("CHF")),
+            ("date", json!("2026-13-40")),
+            ("paid", json!("yes")),
+            ("paid_date", json!("05-11-2026")),
+            ("description", json!("X".repeat(256))),
+        ] {
+            let mut invalid = base.clone();
+            invalid[key] = v;
+            assert!(payload("debt", &invalid, &c).is_err());
+        }
+        for kind in ["category", "person", "", "loan", "unknown"] {
+            assert!(payload(kind, &json!({"name":" "}), &c).is_err());
+        }
+    }
 }
